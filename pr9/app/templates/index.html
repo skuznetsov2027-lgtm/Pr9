@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <title>Сузір'я — Обробка звернень (Workflow / Agent)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 24px; display: grid; grid-template-columns: 360px 1fr; gap: 24px; }
+    .card { border: 1px solid #ddd; border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+    .step { border-left: 3px solid #4f46e5; padding-left: 10px; margin: 8px 0; font-size: 14px; }
+    pre { background: #f6f8fa; padding: 8px; border-radius: 6px; overflow: auto; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <section>
+    <h2>Нове звернення</h2>
+    <div class="card">
+      <label>Режим:
+        <select id="mode">
+          <option value="workflow">Workflow (ПР9)</option>
+          <option value="agent">Agent (ПР8)</option>
+        </select>
+      </label><br/><br/>
+      <input id="customerId" placeholder="customer_id (напр. cust_1)" style="width:100%" /><br/><br/>
+      <textarea id="message" rows="4" placeholder="Текст звернення клієнта..." style="width:100%"></textarea><br/><br/>
+      <button onclick="createTicket()">Надіслати</button>
+    </div>
+
+    <h3>Черга оператора</h3>
+    <div id="operatorQueue"></div>
+
+    <h3>Усі звернення</h3>
+    <div id="ticketList"></div>
+  </section>
+
+  <section id="details">
+    <h2>Деталі звернення</h2>
+    <p>Оберіть звернення зі списку або створіть нове.</p>
+  </section>
+
+  <script>
+    let tickets = [];
+    let selectedId = null;
+
+    async function loadTickets() {
+      const res = await fetch('/api/tickets');
+      tickets = await res.json();
+      renderLists();
+      if (selectedId) {
+        const cur = tickets.find(t => t.ticket_id === selectedId);
+        if (cur) renderDetails(cur);
+      }
+    }
+
+    async function createTicket() {
+      const body = {
+        mode: document.getElementById('mode').value,
+        customer_id: document.getElementById('customerId').value || 'cust_1',
+        message: document.getElementById('message').value
+      };
+      const res = await fetch('/api/tickets', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+      });
+      const created = await res.json();
+      selectedId = created.ticket_id;
+      await loadTickets();
+    }
+
+    async function decide(ticketId, approve) {
+      const comment = prompt(approve ? 'Коментар оператора (опційно):' : 'Причина відхилення:');
+      await fetch(`/api/tickets/${ticketId}/decision`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ approve, comment })
+      });
+      await loadTickets();
+    }
+
+    function renderLists() {
+      const queue = tickets.filter(t => t.status === 'waiting_operator');
+      document.getElementById('operatorQueue').innerHTML = queue.map(t => `
+        <div class="card">
+          <strong>${t.ticket_id}</strong> (${t.proposed_action?.action_type} #${t.proposed_action?.order_id})<br/>
+          <small>Підстава: ${t.proposed_action?.reason || ''}</small><br/><br/>
+          <button onclick="decide('${t.ticket_id}', true)">Підтвердити</button>
+          <button onclick="decide('${t.ticket_id}', false)">Відхилити</button>
+        </div>
+      `).join('') || '<p>Порожньо</p>';
+
+      document.getElementById('ticketList').innerHTML = tickets.map(t => `
+        <div class="card" style="cursor:pointer" onclick="selectedId='${t.ticket_id}'; renderDetails(tickets.find(x=>x.ticket_id==='${t.ticket_id}'))">
+          <strong>${t.ticket_id}</strong> [${t.mode}] — <b>${t.status}</b><br/>
+          <small>${t.message.slice(0, 80)}</small>
+        </div>
+      `).join('');
+    }
+
+    function renderDetails(t) {
+      const u = t.usage || {};
+      const l = t.limits || {};
+      const stepsHtml = (t.steps || []).map(s => `
+        <div class="step">
+          <b>${s.step_name}</b> | тип: <code>${s.actor}</code> | статус: <b>${s.status}</b> | ${s.duration_ms} ms | tokens: ${s.tokens_delta}
+          <pre>IN: ${JSON.stringify(s.input_summary, null, 2)}\nOUT: ${JSON.stringify(s.output_summary, null, 2)}</pre>
+        </div>
+      `).join('');
+
+      document.getElementById('details').innerHTML = `
+        <h2>${t.ticket_id} (${t.mode}) — ${t.status}</h2>
+        <div class="card">
+          <b>Обмеження:</b> кроки ${u.steps_used}/${l.max_steps}, час ${(u.auto_seconds_used||0).toFixed(2)}s / ${l.max_auto_seconds}s, токени ${u.tokens_used}/${l.max_tokens}
+        </div>
+        <div class="card">
+          <b>Відповідь клієнтові:</b><br/>
+          <p>${t.client_reply || '—'}</p>
+        </div>
+        <h3>Журнал кроків</h3>
+        ${stepsHtml}
+      `;
+    }
+
+    loadTickets();
+  </script>
+</body>
+</html>
